@@ -387,8 +387,8 @@ private fun PdfPageBox(
     val pageDpW = (pageSize.widthPts * effectiveZoom).coerceAtLeast(120f)
     val pageDpH = (pageSize.heightPts * effectiveZoom).coerceAtLeast(160f)
 
-    val pxW = with(density) { pageDpW.dp.toPx().roundToInt().coerceIn(64, 3200) }
-    val pxH = with(density) { pageDpH.dp.toPx().roundToInt().coerceIn(64, 4200) }
+    val pxW = with(density) { pageDpW.dp.toPx().roundToInt().coerceIn(64, 1800) }
+    val pxH = with(density) { pageDpH.dp.toPx().roundToInt().coerceIn(64, 2400) }
     val rev = store.pageRevisions[tab.docId to pageIndex] ?: 0
 
     val key = PageRenderKey(tab.docId, pageIndex, pxW, rev)

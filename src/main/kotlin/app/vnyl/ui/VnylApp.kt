@@ -15,6 +15,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -51,6 +52,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CropSquare
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.Draw
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.FitScreen
@@ -80,6 +82,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -100,6 +103,8 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.onPointerEvent
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -141,6 +146,7 @@ interface WindowActions {
     fun exportPng()
     fun exportText(markdown: Boolean)
     fun exportDocx()
+    fun exportOcrDocx()
     fun exportWordAsPdf(doc: DocxDocumentInfo)
     fun pickExtractFile(pagesOneBased: String)
     fun pickSplitFolder(chunkSize: Int)
@@ -184,7 +190,9 @@ fun WindowScope.VnylApp(
             AppCommand("undo", "Edit: Undo", "Ctrl+Z", requiresDoc = true) { store.undo() },
             AppCommand("redo", "Edit: Redo", "Ctrl+Y", requiresDoc = true) { store.redo() },
             AppCommand("word_to_pdf", "Word: Convert Active .docx to PDF Tab", "") { store.convertActiveDocxToPdfTab() },
+            AppCommand("ocr", "OCR: Scan Current Page / Make Searchable PDF…", "", requiresDoc = true) { store.ocrModalOpen = true },
             AppCommand("export_docx", "Convert: Export PDF to Word (.docx)…", "", requiresDoc = true) { actions.exportDocx() },
+            AppCommand("ocr_docx", "OCR: Convert Scanned PDF -> Word (.docx)…", "", requiresDoc = true) { actions.exportOcrDocx() },
             AppCommand("organizer", "Organize: Page Organizer…", "", requiresDoc = true) { store.organizerOpen = true },
             AppCommand("combine_pdfs", "Organize: Combine Multiple PDFs…", "") { store.combineModalOpen = true },
             AppCommand("split_pdf", "Organize: Split / Extract PDF…", "", requiresDoc = true) { store.splitModalOpen = true },
@@ -254,11 +262,21 @@ fun WindowScope.VnylApp(
             LocalWindowPointer provides pointerPos,
             LocalTextStyle provides TextStyle(fontFamily = FontFamily.SansSerif),
         ) {
-        Box(
+        var rootHeightPx by remember { mutableStateOf(900f) }
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
+                .onSizeChanged { rootHeightPx = it.height.toFloat() }
                 .onPointerEvent(PointerEventType.Move) { ev ->
-                    ev.changes.firstOrNull()?.position?.let { pointerPos = it }
+                    val pos = ev.changes.firstOrNull()?.position ?: return@onPointerEvent
+                    val edgeBand = pos.y <= 210f || pos.x <= 300f || pos.y >= rootHeightPx - 110f
+                    if (edgeBand) {
+                        if ((pos - pointerPos).getDistanceSquared() >= 64f) {
+                            pointerPos = pos
+                        }
+                    } else if (pointerPos.x > -500f) {
+                        pointerPos = Offset(-2000f, -2000f)
+                    }
                 }
                 .onPointerEvent(PointerEventType.Exit) {
                     pointerPos = Offset(-2000f, -2000f)
@@ -452,6 +470,9 @@ fun WindowScope.VnylApp(
             if (store.pendingDirtyConfirm != null) {
                 DirtyConfirmModal(store = store, palette = palette, onSaveActive = { actions.savePdf(false) })
             }
+            if (store.ocrModalOpen) {
+                OcrStudioModal(store = store, palette = palette, onExportOcrDocx = actions::exportOcrDocx)
+            }
             if (store.commandPaletteOpen) {
                 CommandPaletteModal(store = store, commands = commands, palette = palette)
             }
@@ -502,6 +523,7 @@ private fun WindowScope.IntegratedTitleAndTabBar(
                         DropdownMenuItem(text = { Text("Print… (Ctrl+P)") }, enabled = store.activeTab?.kind == DocumentKind.PDF, onClick = { store.openMenuId = null; store.printDocument() })
                         HorizontalDivider()
                         DropdownMenuItem(text = { Text("Export PDF -> Word (.docx)…") }, enabled = store.activeTab?.kind == DocumentKind.PDF, onClick = { store.openMenuId = null; actions.exportDocx() })
+                        DropdownMenuItem(text = { Text("OCR Scanned PDF -> Word (.docx)…") }, enabled = store.activeTab?.kind == DocumentKind.PDF, onClick = { store.openMenuId = null; actions.exportOcrDocx() })
                         DropdownMenuItem(text = { Text("Export Word -> PDF…") }, enabled = store.activeTab?.kind == DocumentKind.DOCX, onClick = { store.openMenuId = null; store.activeTab?.docxDoc?.let { actions.exportWordAsPdf(it) } })
                         DropdownMenuItem(text = { Text("Export Page as PNG…") }, enabled = store.activeTab?.kind == DocumentKind.PDF, onClick = { store.openMenuId = null; actions.exportPng() })
                         DropdownMenuItem(text = { Text("Export as Markdown…") }, enabled = store.activeTab?.kind == DocumentKind.PDF, onClick = { store.openMenuId = null; actions.exportText(true) })
@@ -515,6 +537,7 @@ private fun WindowScope.IntegratedTitleAndTabBar(
                         HorizontalDivider()
                         DropdownMenuItem(text = { Text("Copy Selected Text (Ctrl+C)") }, enabled = store.selection != null, onClick = { store.openMenuId = null; store.copySelectionToClipboard() })
                         DropdownMenuItem(text = { Text("Find in Document (Ctrl+F)") }, enabled = store.activeTab != null, onClick = { store.openMenuId = null; store.searchOpen = true })
+                        DropdownMenuItem(text = { Text("Offline OCR & Searchable Text…") }, enabled = store.activeTab?.kind == DocumentKind.PDF, onClick = { store.openMenuId = null; store.ocrModalOpen = true })
                         HorizontalDivider()
                         DropdownMenuItem(text = { Text("Sign Document…") }, enabled = store.activeTab != null, onClick = { store.openMenuId = null; store.signatureModalOpen = true })
                         DropdownMenuItem(text = { Text("Place Checkmark (✓)") }, enabled = store.activeTab != null, onClick = { store.openMenuId = null; store.prepareSymbolStamp(true) })
@@ -721,6 +744,16 @@ private fun FloatingToolbar(
                         Icon(Icons.Rounded.HistoryEdu, contentDescription = "Sign", modifier = Modifier.size(15.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("Sign", fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                    }
+                    GlassActionPill(
+                        onClick = { store.ocrModalOpen = true },
+                        palette = palette,
+                        motionPreset = store.motionPreset,
+                        active = store.ocrModalOpen || store.ocrRunning,
+                    ) {
+                        Icon(Icons.Rounded.DocumentScanner, contentDescription = "OCR", modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (store.ocrRunning) "OCR…" else "OCR", fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
                     }
 
                     if (store.activeTool in setOf(ToolMode.HIGHLIGHT, ToolMode.INK, ToolMode.NOTE)) {
@@ -1206,9 +1239,32 @@ private fun AmbientBackdrop(isDark: Boolean, isGlass: Boolean) {
         Box(modifier = Modifier.fillMaxSize().background(if (isDark) Color(0xFF111214) else Color(0xFFF2F2F0)))
         return
     }
-    Canvas(modifier = Modifier.fillMaxSize()) {
-        val shader = LiquidGlassShaders.createMinimalCanvasShader(size.width, size.height, isDark)
-        val paint = Paint().apply { this.shader = shader }
-        drawContext.canvas.nativeCanvas.drawRect(Rect.makeWH(size.width, size.height), paint)
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val density = LocalDensity.current
+        val wPx = with(density) { maxWidth.toPx() }.roundToInt().coerceIn(64, 2560)
+        val hPx = with(density) { maxHeight.toPx() }.roundToInt().coerceIn(64, 1600)
+        val bucketW = ((wPx + 31) / 32) * 32
+        val bucketH = ((hPx + 31) / 32) * 32
+
+        val cachedBg = remember(bucketW, bucketH, isDark) {
+            val surface = org.jetbrains.skia.Surface.makeRasterN32Premul(bucketW, bucketH)
+            val shader = LiquidGlassShaders.createMinimalCanvasShader(bucketW.toFloat(), bucketH.toFloat(), isDark)
+            val paint = Paint().apply { this.shader = shader }
+            surface.canvas.drawRect(Rect.makeWH(bucketW.toFloat(), bucketH.toFloat()), paint)
+            surface.makeImageSnapshot()
+        }
+
+        DisposableEffect(cachedBg) {
+            onDispose { runCatching { cachedBg.close() } }
+        }
+
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            drawContext.canvas.nativeCanvas.drawImageRect(
+                cachedBg,
+                Rect.makeWH(cachedBg.width.toFloat(), cachedBg.height.toFloat()),
+                Rect.makeWH(size.width, size.height),
+                Paint().apply { isAntiAlias = false },
+            )
+        }
     }
 }

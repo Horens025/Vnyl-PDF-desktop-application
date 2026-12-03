@@ -15,6 +15,7 @@ use pdfium_render::prelude::*;
 use serde::Serialize;
 
 use crate::docx_engine::{self, DocxBlock, DocxDocument, DocxRun};
+use crate::ocr_engine::{self, OcrWordSpan};
 use crate::security;
 use crate::signing;
 
@@ -268,6 +269,12 @@ enum PdfCommand {
         doc: DocxDocument,
         open_in_engine: bool,
         reply: mpsc::SyncSender<Result<(Option<DocumentOpenInfo>, Vec<u8>), String>>,
+    },
+    ApplyOcrWords {
+        doc_id: u64,
+        page_index: usize,
+        words: Vec<OcrWordSpan>,
+        reply: mpsc::SyncSender<Result<(), String>>,
     },
     SaveBytes {
         doc_id: u64,
@@ -709,6 +716,21 @@ fn init_worker(hint_dir: Option<&str>) -> Result<&'static mpsc::Sender<PdfComman
                             reply,
                         } => {
                             let res = build_pdf_from_docx(pdfium, &mut docs, &docx, open_in_engine);
+                            let _ = reply.send(res);
+                        }
+                        PdfCommand::ApplyOcrWords {
+                            doc_id,
+                            page_index,
+                            words,
+                            reply,
+                        } => {
+                            push_undo_snapshot(docs.get(&doc_id), &mut history, doc_id);
+                            let res = apply_ocr_words_to_page(
+                                docs.get_mut(&doc_id).map(|(_, d)| d),
+                                doc_id,
+                                page_index,
+                                &words,
+                            );
                             let _ = reply.send(res);
                         }
                         PdfCommand::SaveBytes { doc_id, reply } => {
@@ -2427,6 +2449,177 @@ pub fn sign_document_pkcs12_to_file(
     security::write_atomic(dest_str, &signed)
 }
 
+pub fn render_page_dpi_bgra(
+    doc_id: u64,
+    page_index: usize,
+    dpi: u32,
+) -> Result<(u32, u32, Vec<u8>), String> {
+    let tx = worker()?;
+    let (reply, rx) = mpsc::sync_channel(1);
+    tx.send(PdfCommand::RenderPageDpi {
+        doc_id,
+        page_index,
+        dpi,
+        reply,
+    })
+    .map_err(|_| "PDFium worker stopped".to_string())?;
+    rx.recv()
+        .map_err(|_| "PDFium worker dropped reply".to_string())?
+}
+
+fn apply_ocr_words_to_page(
+    doc: Option<&mut PdfDocument<'_>>,
+    doc_id: u64,
+    page_index: usize,
+    words: &[OcrWordSpan],
+) -> Result<(), String> {
+    if words.is_empty() {
+        return Ok(());
+    }
+    let doc = doc.ok_or_else(|| format!("Unknown document id {doc_id}"))?;
+    let font = doc.fonts_mut().helvetica();
+    let mut page = doc
+        .pages()
+        .get(page_index as u16)
+        .map_err(|e| format!("Failed getting page {page_index}: {e:?}"))?;
+    let page_w = page.width().value;
+    let page_h = page.height().value;
+
+    for w in words {
+        let text = w.text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let x = PdfPoints::new(w.left.clamp(0.0, 1.0) * page_w);
+        let y = PdfPoints::new((1.0 - w.bottom.clamp(0.0, 1.0)) * page_h);
+        let box_h = ((w.bottom - w.top).max(0.008) * page_h).clamp(6.0, 48.0);
+        if let Ok(mut obj) = page
+            .objects_mut()
+            .create_text_object(x, y, text, font, PdfPoints::new(box_h * 0.85))
+        {
+            if let Some(txt) = obj.as_text_object_mut() {
+                let _ = txt.set_render_mode(PdfPageTextRenderMode::Invisible);
+            }
+            let _ = obj.set_fill_color(PdfColor::new(0, 0, 0, 0));
+        }
+    }
+    page.regenerate_content()
+        .map_err(|e| format!("Failed regenerating searchable OCR content: {e:?}"))?;
+    Ok(())
+}
+
+/// Runs offline OCR across pages lacking searchable text and bakes invisible text objects.
+pub fn ocr_bake_searchable_pdf(
+    doc_id: u64,
+    page_count: usize,
+    dpi: u32,
+    lang_tag: Option<&str>,
+) -> Result<usize, String> {
+    let mut ocr_pages = 0usize;
+    for idx in 0..page_count {
+        let existing_spans = get_page_text_spans(doc_id, idx).unwrap_or_default();
+        if existing_spans.len() >= 12 {
+            continue;
+        }
+        let res = ocr_engine::ocr_pdf_page(doc_id, idx, dpi, lang_tag)?;
+        if !res.words.is_empty() {
+            let tx = worker()?;
+            let (reply, rx) = mpsc::sync_channel(1);
+            tx.send(PdfCommand::ApplyOcrWords {
+                doc_id,
+                page_index: idx,
+                words: res.words,
+                reply,
+            })
+            .map_err(|_| "PDFium worker stopped".to_string())?;
+            rx.recv()
+                .map_err(|_| "PDFium worker dropped reply".to_string())??;
+            ocr_pages += 1;
+        }
+    }
+    Ok(ocr_pages)
+}
+
+/// Runs OCR fallback across all pages of a scanned PDF and saves extracted text into a `.docx` file.
+pub fn ocr_export_pdf_to_docx(
+    doc_id: u64,
+    page_count: usize,
+    title: &str,
+    dpi: u32,
+    lang_tag: Option<&str>,
+    dest_path: &Path,
+) -> Result<usize, String> {
+    let clean_title = title.trim_end_matches(".pdf").to_string();
+    let mut blocks = vec![DocxBlock {
+        id: "h_title".to_string(),
+        kind: "h1".to_string(),
+        align: "left".to_string(),
+        runs: vec![DocxRun {
+            text: clean_title.clone(),
+            bold: true,
+            italic: false,
+            underline: false,
+        }],
+        rows: Vec::new(),
+    }];
+
+    let mut ocr_pages = 0usize;
+    let mut seq = 1usize;
+    for page_idx in 0..page_count {
+        if page_idx > 0 {
+            blocks.push(DocxBlock {
+                id: format!("p_hdr_{seq}"),
+                kind: "h3".to_string(),
+                align: "left".to_string(),
+                runs: vec![DocxRun {
+                    text: format!("Page {}", page_idx + 1),
+                    bold: true,
+                    italic: false,
+                    underline: false,
+                }],
+                rows: Vec::new(),
+            });
+            seq += 1;
+        }
+
+        let native_text = get_page_text(doc_id, page_idx).unwrap_or_default();
+        let page_text = if native_text.trim().len() >= 15 {
+            native_text
+        } else {
+            let ocr_res = ocr_engine::ocr_pdf_page(doc_id, page_idx, dpi, lang_tag)?;
+            ocr_pages += 1;
+            ocr_res.text
+        };
+
+        for line in page_text.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            blocks.push(DocxBlock {
+                id: format!("p_{seq}"),
+                kind: "paragraph".to_string(),
+                align: "left".to_string(),
+                runs: vec![DocxRun {
+                    text: trimmed.to_string(),
+                    bold: false,
+                    italic: false,
+                    underline: false,
+                }],
+                rows: Vec::new(),
+            });
+            seq += 1;
+        }
+    }
+
+    let docx = DocxDocument {
+        title: format!("{clean_title}.docx"),
+        blocks,
+    };
+    docx_engine::save_docx_file(&docx, dest_path.to_str().unwrap_or("ocr-export.docx"))?;
+    Ok(ocr_pages)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2649,5 +2842,48 @@ mod tests {
         assert!(can_u2 && !can_r2);
 
         assert!(close_document(info.doc_id));
+    }
+
+    #[test]
+    fn pdfium_phase6_offline_winrt_ocr_bakes_searchable_text() {
+        let caps = ocr_engine::get_ocr_capabilities();
+        if !caps.available {
+            return;
+        }
+        // 1. Render a sharp raster image from a text PDF so we can create a pure image-only PDF.
+        let src_info = open_document_bytes(sample_pdf_bytes(1), "ocr-src.pdf", None).unwrap();
+        let (w, h, bgra) = render_page_dpi_bgra(src_info.doc_id, 0, 220).unwrap();
+        close_document(src_info.doc_id);
+
+        let mut rgba = Vec::with_capacity(bgra.len());
+        for px in bgra.chunks_exact(4) {
+            rgba.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+        }
+        let img = image::RgbaImage::from_raw(w, h, rgba).unwrap();
+        let mut png_bytes = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+            .unwrap();
+
+        // 2. Create a blank PDF containing only that PNG image (zero native text objects).
+        let img_only_docx = DocxDocument {
+            title: "ScanOnly.docx".to_string(),
+            blocks: Vec::new(),
+        };
+        let (scan_info_opt, _) = create_pdf_from_docx_doc(img_only_docx, true).unwrap();
+        let scan_info = scan_info_opt.unwrap();
+        add_image_bytes(scan_info.doc_id, 0, png_bytes, 0.05, 0.05, 0.90).unwrap();
+        assert!(get_page_text(scan_info.doc_id, 0).unwrap().trim().is_empty());
+
+        // 3. Run WinRT OCR & bake invisible searchable text layer.
+        let baked_pages = ocr_bake_searchable_pdf(scan_info.doc_id, 1, 220, None).expect("ocr bake");
+        assert_eq!(baked_pages, 1);
+        let after_ocr = get_page_text(scan_info.doc_id, 0).unwrap();
+        assert!(
+            after_ocr.to_ascii_lowercase().contains("liquid")
+                || after_ocr.to_ascii_lowercase().contains("hello"),
+            "expected OCR text in scanned PDF, got: {after_ocr}"
+        );
+        assert!(close_document(scan_info.doc_id));
     }
 }

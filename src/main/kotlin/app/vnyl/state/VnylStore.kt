@@ -15,6 +15,8 @@ import app.vnyl.native.DocxBlock
 import app.vnyl.native.DocxDocumentInfo
 import app.vnyl.native.DocxRun
 import app.vnyl.native.FormFieldInfo
+import app.vnyl.native.OcrCapabilitiesInfo
+import app.vnyl.native.OcrPageResultInfo
 import app.vnyl.native.OfficeConverterInfo
 import app.vnyl.native.OutlineItemInfo
 import app.vnyl.native.PageLinkInfo
@@ -209,6 +211,14 @@ class VnylStore {
     var pendingDirtyConfirm by mutableStateOf<DirtyConfirmAction?>(null)
     var selectedAnnotation by mutableStateOf<AnnotationItemInfo?>(null)
     var officeConverter by mutableStateOf(OfficeConverterInfo())
+
+    // Offline WinRT OCR state
+    var ocrModalOpen by mutableStateOf(false)
+    var ocrCaps by mutableStateOf(OcrCapabilitiesInfo())
+    var ocrRunning by mutableStateOf(false)
+    var ocrLastResult by mutableStateOf<OcrPageResultInfo?>(null)
+    var ocrSelectedLang by mutableStateOf("")
+    val ocrTextCache = mutableStateMapOf<Pair<Long, Int>, OcrPageResultInfo>()
     var openMenuId by mutableStateOf<String?>(null)
     var contextMenu by mutableStateOf<ContextMenuState?>(null)
 
@@ -249,7 +259,14 @@ class VnylStore {
         loadPrefs()
         scope.launch {
             val info = runCatching { VnylNative.detectOfficeConverter() }.getOrDefault(OfficeConverterInfo())
-            withContext(Dispatchers.Main) { officeConverter = info }
+            val ocr = runCatching { VnylNative.getOcrCapabilities() }.getOrDefault(OcrCapabilitiesInfo())
+            withContext(Dispatchers.Main) {
+                officeConverter = info
+                ocrCaps = ocr
+                if (ocrSelectedLang.isBlank()) {
+                    ocrSelectedLang = ocr.activeLanguage.ifBlank { ocr.languages.firstOrNull().orEmpty() }
+                }
+            }
         }
     }
 
@@ -594,15 +611,32 @@ class VnylStore {
         }
     }
 
+    private fun scheduleCloseImages(images: List<Image>) {
+        if (images.isEmpty()) return
+        scope.launch {
+            kotlinx.coroutines.delay(450)
+            withContext(Dispatchers.Main) {
+                images.forEach { img -> runCatching { img.close() } }
+            }
+        }
+    }
+
     fun closeTab(index: Int) {
         val tab = tabs.getOrNull(index) ?: return
         tabs.removeAt(index)
         if (tab.kind == DocumentKind.PDF && tab.docId > 0) {
-            pageImages.keys.filter { it.docId == tab.docId }.toList().forEach { pageImages.remove(it) }
-            thumbImages.keys.filter { it.first == tab.docId }.toList().forEach { thumbImages.remove(it) }
+            val evicted = mutableListOf<Image>()
+            pageImages.keys.filter { it.docId == tab.docId }.toList().forEach {
+                pageImages.remove(it)?.let(evicted::add)
+            }
+            thumbImages.keys.filter { it.first == tab.docId }.toList().forEach {
+                thumbImages.remove(it)?.let(evicted::add)
+            }
+            scheduleCloseImages(evicted)
             textSpansCache.keys.filter { it.first == tab.docId }.toList().forEach { textSpansCache.remove(it) }
             pageLinksCache.keys.filter { it.first == tab.docId }.toList().forEach { pageLinksCache.remove(it) }
             formFieldsCache.keys.filter { it.first == tab.docId }.toList().forEach { formFieldsCache.remove(it) }
+            ocrTextCache.keys.filter { it.first == tab.docId }.toList().forEach { ocrTextCache.remove(it) }
             scope.launch { VnylNative.closeDocument(tab.docId) }
         }
         selection = null
@@ -625,14 +659,18 @@ class VnylStore {
             try {
                 val img = VnylNative.renderPageToSkiaImage(docId, pageIndex, widthPx, heightPx)
                 withContext(Dispatchers.Main) {
-                    if (pageImages.size > 36) {
-                        val stale = pageImages.keys.firstOrNull {
-                            it.docId != activeTab?.docId ||
-                                kotlin.math.abs(it.pageIndex - (activeTab?.currentPage ?: 0)) > 6
-                        } ?: pageImages.keys.firstOrNull()
-                        if (stale != null) pageImages.remove(stale)
+                    val evicted = mutableListOf<Image>()
+                    while (pageImages.size >= 10) {
+                        val curDoc = activeTab?.docId
+                        val curPage = activeTab?.currentPage ?: 0
+                        val stale = pageImages.keys.maxByOrNull { k ->
+                            val docPenalty = if (k.docId != curDoc) 10_000 else 0
+                            docPenalty + kotlin.math.abs(k.pageIndex - curPage)
+                        } ?: break
+                        pageImages.remove(stale)?.let(evicted::add)
                     }
                     pageImages[key] = img
+                    scheduleCloseImages(evicted)
                 }
             } catch (_: Throwable) {
             } finally {
@@ -650,6 +688,14 @@ class VnylStore {
             try {
                 val img = VnylNative.renderPageToSkiaImage(docId, pageIndex, widthPx, heightPx)
                 withContext(Dispatchers.Main) {
+                    if (thumbImages.size >= 36) {
+                        val curPage = activeTab?.currentPage ?: 0
+                        val stale = thumbImages.keys.maxByOrNull { k ->
+                            val docPenalty = if (k.first != activeTab?.docId) 10_000 else 0
+                            docPenalty + kotlin.math.abs(k.second - curPage)
+                        }
+                        stale?.let { thumbImages.remove(it) }?.let { scheduleCloseImages(listOf(it)) }
+                    }
                     thumbImages[key] = img
                 }
             } catch (_: Throwable) {
@@ -740,9 +786,14 @@ class VnylStore {
     }
 
     private fun invalidatePageRender(docId: Long, pageIndex: Int? = null) {
+        val evicted = mutableListOf<Image>()
         if (pageIndex == null) {
-            pageImages.keys.filter { it.docId == docId }.toList().forEach { pageImages.remove(it) }
-            thumbImages.keys.filter { it.first == docId }.toList().forEach { thumbImages.remove(it) }
+            pageImages.keys.filter { it.docId == docId }.toList().forEach {
+                pageImages.remove(it)?.let(evicted::add)
+            }
+            thumbImages.keys.filter { it.first == docId }.toList().forEach {
+                thumbImages.remove(it)?.let(evicted::add)
+            }
             textSpansCache.keys.filter { it.first == docId }.toList().forEach { textSpansCache.remove(it) }
             pageLinksCache.keys.filter { it.first == docId }.toList().forEach { pageLinksCache.remove(it) }
             formFieldsCache.keys.filter { it.first == docId }.toList().forEach { formFieldsCache.remove(it) }
@@ -751,12 +802,15 @@ class VnylStore {
             }
         } else {
             pageRevisions[docId to pageIndex] = (pageRevisions[docId to pageIndex] ?: 0) + 1
-            pageImages.keys.filter { it.docId == docId && it.pageIndex == pageIndex }.toList().forEach { pageImages.remove(it) }
-            thumbImages.remove(docId to pageIndex)
+            pageImages.keys.filter { it.docId == docId && it.pageIndex == pageIndex }.toList().forEach {
+                pageImages.remove(it)?.let(evicted::add)
+            }
+            thumbImages.remove(docId to pageIndex)?.let(evicted::add)
             textSpansCache.remove(docId to pageIndex)
             pageLinksCache.remove(docId to pageIndex)
             formFieldsCache.remove(docId to pageIndex)
         }
+        scheduleCloseImages(evicted)
     }
 
     fun refreshUndoState(docId: Long) {
@@ -1342,6 +1396,103 @@ class VnylStore {
         }
     }
 
+    fun runOcrCurrentPage() {
+        val tab = activeTab ?: return
+        if (tab.kind != DocumentKind.PDF || ocrRunning) return
+        val pageIdx = tab.currentPage
+        ocrRunning = true
+        notifyStatus("Running offline OCR on page ${pageIdx + 1}…")
+        scope.launch {
+            try {
+                val res = VnylNative.ocrPdfPage(tab.docId, pageIdx, dpi = 200, langTag = ocrSelectedLang)
+                withContext(Dispatchers.Main) {
+                    ocrLastResult = res
+                    ocrTextCache[tab.docId to pageIdx] = res
+                    val existing = textSpansCache[tab.docId to pageIdx]
+                    if (existing.isNullOrEmpty() && res.words.isNotEmpty()) {
+                        textSpansCache[tab.docId to pageIdx] = res.words.map { w ->
+                            TextSpanInfo(text = "${w.text} ", left = w.left, top = w.top, right = w.right, bottom = w.bottom)
+                        }
+                    }
+                    ocrRunning = false
+                    if (res.words.isEmpty()) {
+                        notifyStatus("OCR found no text on page ${pageIdx + 1}")
+                    } else {
+                        notifyStatus("OCR recognized ${res.words.size} words on page ${pageIdx + 1} (selectable & searchable)")
+                    }
+                }
+            } catch (t: Throwable) {
+                withContext(Dispatchers.Main) {
+                    ocrRunning = false
+                    notifyStatus("OCR failed: ${t.message}", isError = true)
+                }
+            }
+        }
+    }
+
+    fun runOcrSearchablePdf() {
+        val tab = activeTab ?: return
+        if (tab.kind != DocumentKind.PDF || ocrRunning) return
+        ocrRunning = true
+        notifyStatus("Embedding searchable OCR text across ${tab.pages.size} pages…")
+        scope.launch {
+            try {
+                val bakedPages = VnylNative.ocrBakeSearchablePdf(
+                    docId = tab.docId,
+                    pageCount = tab.pages.size,
+                    dpi = 200,
+                    langTag = ocrSelectedLang,
+                )
+                withContext(Dispatchers.Main) {
+                    textSpansCache.keys.filter { it.first == tab.docId }.toList().forEach { textSpansCache.remove(it) }
+                    ocrTextCache.keys.filter { it.first == tab.docId }.toList().forEach { ocrTextCache.remove(it) }
+                    ocrRunning = false
+                    if (bakedPages > 0) {
+                        invalidatePageRender(tab.docId)
+                        refreshUndoState(tab.docId)
+                        markDirty()
+                        notifyStatus("Embedded searchable OCR layer on $bakedPages page(s) — Ctrl+F & Save enabled")
+                    } else {
+                        notifyStatus("All pages already contain native selectable text (or no OCR words detected)")
+                    }
+                }
+            } catch (t: Throwable) {
+                withContext(Dispatchers.Main) {
+                    ocrRunning = false
+                    notifyStatus("Searchable OCR bake failed: ${t.message}", isError = true)
+                }
+            }
+        }
+    }
+
+    fun runOcrExportDocx(destFile: File) {
+        val tab = activeTab ?: return
+        if (tab.kind != DocumentKind.PDF || ocrRunning) return
+        ocrRunning = true
+        notifyStatus("Running OCR -> Word export for ${tab.title}…")
+        scope.launch {
+            try {
+                val pagesOcrd = VnylNative.ocrExportPdfToDocx(
+                    docId = tab.docId,
+                    pageCount = tab.pages.size,
+                    title = tab.title,
+                    dpi = 200,
+                    langTag = ocrSelectedLang,
+                    destPath = destFile.absolutePath,
+                )
+                withContext(Dispatchers.Main) {
+                    ocrRunning = false
+                    notifyStatus("Exported OCR Word document ${destFile.name} ($pagesOcrd OCR pages)")
+                }
+            } catch (t: Throwable) {
+                withContext(Dispatchers.Main) {
+                    ocrRunning = false
+                    notifyStatus("OCR -> DOCX failed: ${t.message}", isError = true)
+                }
+            }
+        }
+    }
+
     fun runSearch(query: String) {
         searchQuery = query
         val tab = activeTab ?: return
@@ -1351,8 +1502,24 @@ class VnylStore {
             return
         }
         isSearching = true
+        val cachedOcr = ocrTextCache.entries
+            .filter { it.key.first == tab.docId }
+            .sortedBy { it.key.second }
+            .map { it.key.second to it.value }
         scope.launch {
-            val hits = runCatching { VnylNative.searchDocument(tab.docId, query) }.getOrDefault(emptyList())
+            val nativeHits = runCatching { VnylNative.searchDocument(tab.docId, query) }.getOrDefault(emptyList())
+            val nativePages = nativeHits.mapTo(mutableSetOf()) { it.pageIndex }
+            val ocrHits = buildList {
+                for ((pageIdx, res) in cachedOcr) {
+                    if (pageIdx in nativePages) continue
+                    for (w in res.words) {
+                        if (w.text.contains(query, ignoreCase = true)) {
+                            add(SearchHitInfo(pageIdx, w.text, w.left, w.top, w.right, w.bottom))
+                        }
+                    }
+                }
+            }
+            val hits = (nativeHits + ocrHits).sortedBy { it.pageIndex }
             withContext(Dispatchers.Main) {
                 searchHits.clear()
                 searchHits.addAll(hits)

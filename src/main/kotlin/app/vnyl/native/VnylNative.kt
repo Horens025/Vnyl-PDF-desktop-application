@@ -127,6 +127,30 @@ data class OfficeConverterInfo(
     val path: String? = null,
 )
 
+@Serializable
+data class OcrWordSpanInfo(
+    val text: String = "",
+    val left: Float = 0f,
+    val top: Float = 0f,
+    val right: Float = 0f,
+    val bottom: Float = 0f,
+)
+
+@Serializable
+data class OcrPageResultInfo(
+    @SerialName("page_index") val pageIndex: Int = 0,
+    val language: String = "",
+    val text: String = "",
+    val words: List<OcrWordSpanInfo> = emptyList(),
+)
+
+@Serializable
+data class OcrCapabilitiesInfo(
+    val available: Boolean = false,
+    @SerialName("active_language") val activeLanguage: String = "",
+    val languages: List<String> = emptyList(),
+)
+
 object VnylNative {
     private val json = Json {
         ignoreUnknownKeys = true
@@ -363,6 +387,35 @@ object VnylNative {
     ): Boolean
 
     @JvmStatic
+    private external fun getOcrCapabilitiesJson(): String
+
+    @JvmStatic
+    private external fun ocrPdfPageJson(
+        docId: Long,
+        pageIndex: Int,
+        dpi: Int,
+        langTag: String,
+    ): String
+
+    @JvmStatic
+    external fun ocrBakeSearchablePdf(
+        docId: Long,
+        pageCount: Int,
+        dpi: Int,
+        langTag: String,
+    ): Int
+
+    @JvmStatic
+    external fun ocrExportPdfToDocx(
+        docId: Long,
+        pageCount: Int,
+        title: String,
+        dpi: Int,
+        langTag: String,
+        destPath: String,
+    ): Int
+
+    @JvmStatic
     external fun signPdfPkcs12ToFile(
         docId: Long,
         identityId: String,
@@ -496,6 +549,16 @@ object VnylNative {
     fun convertWordViaOfficeToPdfTab(path: String): DocumentOpenInfo {
         ensureLoaded()
         return json.decodeFromString(convertWordViaOfficeToPdfJson(path))
+    }
+
+    fun getOcrCapabilities(): OcrCapabilitiesInfo {
+        ensureLoaded()
+        return json.decodeFromString(getOcrCapabilitiesJson())
+    }
+
+    fun ocrPdfPage(docId: Long, pageIndex: Int, dpi: Int = 200, langTag: String = ""): OcrPageResultInfo {
+        ensureLoaded()
+        return json.decodeFromString(ocrPdfPageJson(docId, pageIndex, dpi, langTag))
     }
 
     fun renderPageToSkiaImage(

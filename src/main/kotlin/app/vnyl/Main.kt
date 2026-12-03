@@ -55,6 +55,9 @@ import java.net.URI
 
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalFoundationApi::class)
 fun main(args: Array<String>) {
+    if (!SingleInstance.tryAcquireOrForward(args)) {
+        return
+    }
     VnylNative.ensureLoaded()
 
     application {
@@ -65,16 +68,9 @@ fun main(args: Array<String>) {
         )
 
         LaunchedEffect(Unit) {
-            val launchDoc = args.firstOrNull { path ->
-                val f = File(path)
-                f.isFile && (
-                    f.extension.equals("pdf", ignoreCase = true) ||
-                        f.extension.equals("docx", ignoreCase = true) ||
-                        f.extension.equals("doc", ignoreCase = true)
-                    )
-            }
-            if (launchDoc != null) {
-                store.openFile(File(launchDoc))
+            val launchDocs = SingleInstance.filterSupportedDocs(args)
+            if (launchDocs.isNotEmpty()) {
+                launchDocs.forEach { store.openFile(it) }
             } else {
                 store.openSampleDocument()
             }
@@ -159,6 +155,14 @@ fun main(args: Array<String>) {
                     val defaultName = "${tab.title.removeSuffix(".pdf")}.docx"
                     pickSaveFile("Export PDF to Word (.docx)", defaultName, "docx")?.let {
                         store.exportActivePdfToDocx(it)
+                    }
+                }
+
+                override fun exportOcrDocx() {
+                    val tab = store.activeTab ?: return
+                    val defaultName = "${tab.title.removeSuffix(".pdf")}-ocr.docx"
+                    pickSaveFile("Export OCR Text to Word (.docx)", defaultName, "docx")?.let {
+                        store.runOcrExportDocx(it)
                     }
                 }
 
@@ -309,6 +313,18 @@ fun main(args: Array<String>) {
             },
         ) {
             windowRef = window
+
+            LaunchedEffect(window) {
+                SingleInstance.setListener { files ->
+                    if (windowState.isMinimized) {
+                        windowState.isMinimized = false
+                    }
+                    files.forEach { store.openFile(it) }
+                    window.isVisible = true
+                    window.toFront()
+                    window.requestFocus()
+                }
+            }
 
             val dropTarget = remember {
                 object : DragAndDropTarget {

@@ -1,7 +1,9 @@
 package app.vnyl.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -18,12 +20,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -711,6 +717,204 @@ fun DirtyConfirmModal(
                         shape = RoundedCornerShape(999.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.accentContent),
                     ) { Text("Save…", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun OcrStudioModal(
+    store: VnylStore,
+    palette: GlassPalette,
+    onExportOcrDocx: () -> Unit,
+) {
+    val tab = store.activeTab ?: return
+    val currentOcr = store.ocrTextCache[tab.docId to tab.currentPage] ?: store.ocrLastResult?.takeIf {
+        it.pageIndex == tab.currentPage
+    }
+    val caps = store.ocrCaps
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.34f))
+            .clickable { if (!store.ocrRunning) store.ocrModalOpen = false },
+        contentAlignment = Alignment.Center,
+    ) {
+        LiquidGlassSurface(
+            modifier = Modifier.width(560.dp).clickable(enabled = false) {},
+            cornerRadius = 22.dp,
+            isDark = store.isDarkUi,
+            style = store.uiStyle,
+            glassLook = store.glassLook,
+            refractionScale = store.refractionStrength,
+            strong = true,
+        ) {
+            Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Rounded.DocumentScanner, contentDescription = null, tint = palette.accent, modifier = Modifier.size(19.dp))
+                        Column {
+                            Text("Offline OCR Studio", fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, color = palette.text)
+                            Text(
+                                if (caps.available) {
+                                    "Windows Media OCR (${caps.activeLanguage.ifBlank { "default" }}) • Page ${tab.currentPage + 1} of ${tab.pages.size}"
+                                } else {
+                                    "Windows OCR engine unavailable — install a Windows language pack"
+                                },
+                                fontSize = 11.5.sp,
+                                color = if (caps.available) palette.textMuted else palette.danger,
+                            )
+                        }
+                    }
+                    SmallOverlayIconButton(
+                        onClick = { if (!store.ocrRunning) store.ocrModalOpen = false },
+                        tint = palette.textMuted,
+                    ) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Close", modifier = Modifier.size(16.dp))
+                    }
+                }
+
+                if (caps.languages.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("OCR Language", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = palette.textMuted)
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            caps.languages.forEach { lang ->
+                                val selected = store.ocrSelectedLang.equals(lang, ignoreCase = true)
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(if (selected) palette.accent else palette.hover)
+                                        .border(
+                                            0.75.dp,
+                                            if (selected) palette.accent else palette.border,
+                                            RoundedCornerShape(999.dp),
+                                        )
+                                        .clickable(enabled = !store.ocrRunning) { store.ocrSelectedLang = lang }
+                                        .padding(horizontal = 11.dp, vertical = 5.dp),
+                                ) {
+                                    Text(
+                                        text = lang,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        color = if (selected) palette.accentContent else palette.text,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(
+                        enabled = caps.available && !store.ocrRunning,
+                        onClick = { store.runOcrCurrentPage() },
+                        shape = RoundedCornerShape(999.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.hover, contentColor = palette.text),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(
+                            if (store.ocrRunning) "Working…" else "OCR This Page",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                    Button(
+                        enabled = caps.available && !store.ocrRunning,
+                        onClick = { store.runOcrSearchablePdf() },
+                        shape = RoundedCornerShape(999.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.accentContent),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(
+                            "Make Searchable PDF",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    Button(
+                        enabled = caps.available && !store.ocrRunning,
+                        onClick = {
+                            store.ocrModalOpen = false
+                            onExportOcrDocx()
+                        },
+                        shape = RoundedCornerShape(999.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.hover, contentColor = palette.text),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(
+                            "OCR -> Word…",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 140.dp, max = 230.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(if (store.isDarkUi) Color(0x440B0D12) else Color(0x55F2F4F8))
+                        .border(0.75.dp, palette.border.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            if (currentOcr != null) {
+                                "Recognized Text • ${currentOcr.words.size} words (${currentOcr.language})"
+                            } else {
+                                "Preview"
+                            },
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.textMuted,
+                        )
+                        if (currentOcr != null && currentOcr.text.isNotBlank()) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable {
+                                        runCatching {
+                                            val cb = java.awt.Toolkit.getDefaultToolkit().systemClipboard
+                                            cb.setContents(java.awt.datatransfer.StringSelection(currentOcr.text), null)
+                                            store.notifyStatus("Copied ${currentOcr.words.size} OCR words")
+                                        }
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy OCR Text", tint = palette.accent, modifier = Modifier.size(13.dp))
+                                Text("Copy", fontSize = 11.sp, color = palette.accent, fontWeight = FontWeight.Medium)
+                            }
+                        }
+                    }
+                    Box(modifier = Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())) {
+                        Text(
+                            text = currentOcr?.text?.ifBlank { "No text recognized on this page." }
+                                ?: "Click \"OCR This Page\" to extract & select scanned text immediately, \"Make Searchable PDF\" to embed an invisible searchable text layer across scanned pages, or \"OCR -> Word…\" to convert scanned pages into an editable .docx file.",
+                            fontSize = 12.sp,
+                            lineHeight = 18.sp,
+                            color = if (currentOcr != null) palette.text else palette.textMuted,
+                        )
+                    }
                 }
             }
         }

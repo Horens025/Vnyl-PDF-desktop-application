@@ -2,6 +2,7 @@
 //! Compose Multiplatform Desktop UI.
 
 pub mod docx_engine;
+pub mod ocr_engine;
 pub mod pdf_engine;
 pub mod security;
 pub mod signing;
@@ -1285,6 +1286,129 @@ pub extern "system" fn Java_app_vnyl_native_VnylNative_signPdfPkcs12ToFile(
         Err(e) => {
             throw_runtime(&mut env, &e);
             JNI_FALSE
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_vnyl_native_VnylNative_getOcrCapabilitiesJson(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let caps = ocr_engine::get_ocr_capabilities();
+    match serde_json::to_string(&caps) {
+        Ok(json) => to_jstring(&mut env, &json),
+        Err(e) => {
+            throw_runtime(&mut env, &format!("OCR caps JSON error: {e}"));
+            std::ptr::null_mut()
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_vnyl_native_VnylNative_ocrPdfPageJson(
+    mut env: JNIEnv,
+    _class: JClass,
+    doc_id: jlong,
+    page_index: jint,
+    dpi: jint,
+    lang_tag: JString,
+) -> jstring {
+    let lang = if lang_tag.is_null() {
+        None
+    } else {
+        jstr_to_string(&mut env, lang_tag)
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+    };
+    match ocr_engine::ocr_pdf_page(
+        doc_id as u64,
+        page_index.max(0) as usize,
+        dpi.clamp(120, 300) as u32,
+        lang.as_deref(),
+    ) {
+        Ok(res) => match serde_json::to_string(&res) {
+            Ok(json) => to_jstring(&mut env, &json),
+            Err(e) => {
+                throw_runtime(&mut env, &format!("OCR result JSON error: {e}"));
+                std::ptr::null_mut()
+            }
+        },
+        Err(e) => {
+            throw_runtime(&mut env, &e);
+            std::ptr::null_mut()
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_vnyl_native_VnylNative_ocrBakeSearchablePdf(
+    mut env: JNIEnv,
+    _class: JClass,
+    doc_id: jlong,
+    page_count: jint,
+    dpi: jint,
+    lang_tag: JString,
+) -> jint {
+    let lang = if lang_tag.is_null() {
+        None
+    } else {
+        jstr_to_string(&mut env, lang_tag)
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+    };
+    match pdf_engine::ocr_bake_searchable_pdf(
+        doc_id as u64,
+        page_count.max(0) as usize,
+        dpi.clamp(120, 300) as u32,
+        lang.as_deref(),
+    ) {
+        Ok(count) => count as jint,
+        Err(e) => {
+            throw_runtime(&mut env, &e);
+            -1
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_vnyl_native_VnylNative_ocrExportPdfToDocx(
+    mut env: JNIEnv,
+    _class: JClass,
+    doc_id: jlong,
+    page_count: jint,
+    title: JString,
+    dpi: jint,
+    lang_tag: JString,
+    dest_path: JString,
+) -> jint {
+    let title_str = jstr_to_string(&mut env, title).unwrap_or_else(|_| "Scanned.pdf".to_string());
+    let dest_str = match jstr_to_string(&mut env, dest_path) {
+        Ok(s) => s,
+        Err(e) => {
+            throw_runtime(&mut env, &e);
+            return -1;
+        }
+    };
+    let lang = if lang_tag.is_null() {
+        None
+    } else {
+        jstr_to_string(&mut env, lang_tag)
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+    };
+    match pdf_engine::ocr_export_pdf_to_docx(
+        doc_id as u64,
+        page_count.max(0) as usize,
+        &title_str,
+        dpi.clamp(120, 300) as u32,
+        lang.as_deref(),
+        std::path::Path::new(&dest_str),
+    ) {
+        Ok(count) => count as jint,
+        Err(e) => {
+            throw_runtime(&mut env, &e);
+            -1
         }
     }
 }

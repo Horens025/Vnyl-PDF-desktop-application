@@ -144,6 +144,15 @@ class VnylCoreSmokeTest {
             assertTrue(VnylNative.closeDocument(pdfFromDocx.docId))
             val convInfo = VnylNative.detectOfficeConverter()
             assertTrue(convInfo.engine.isNotBlank())
+
+            // Phase 6: Offline WinRT OCR & single-instance CLI doc filtering
+            val ocrCaps = VnylNative.getOcrCapabilities()
+            assertTrue(ocrCaps.activeLanguage.isNotBlank() || !ocrCaps.available)
+            val tmpPdf = File(tmpDir, "cli-test.pdf").apply { writeBytes(samplePdf) }
+            val ignoredTxt = File(tmpDir, "notes.txt").apply { writeText("ignore") }
+            val filtered = SingleInstance.filterSupportedDocs(arrayOf(tmpPdf.absolutePath, ignoredTxt.absolutePath))
+            assertEquals(1, filtered.size)
+            assertEquals(tmpPdf.absoluteFile, filtered.first())
         } finally {
             tmpDir.deleteRecursively()
             assertTrue(VnylNative.closeDocument(info.docId))

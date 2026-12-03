@@ -67,10 +67,17 @@ tasks.test {
 compose.desktop {
     application {
         mainClass = "app.vnyl.MainKt"
+        jvmArgs(
+            "-Xmx384m",
+            "-XX:+UseG1GC",
+            "-XX:MaxHeapFreeRatio=30",
+            "-XX:MinHeapFreeRatio=10",
+            "-Dskiko.vsync.enabled=true",
+        )
         nativeDistributions {
             targetFormats(TargetFormat.Msi, TargetFormat.Exe)
             packageName = "Vnyl"
-            packageVersion = "0.9.0"
+            packageVersion = "0.9.1"
             description = "Vnyl PDF & Word Studio with Single-Canvas Skiko Liquid Glass"
             appResourcesRootDir.set(project.layout.projectDirectory.dir("native/resources"))
             windows {

@@ -116,8 +116,8 @@ fun resolveGlassPalette(
             danger = Color(0xFFFF6B70),
             hover = Color(0x16FFFFFF),
             activeFill = Color(0x2E4F8EF7),
-            tintRgba = if (isClear) floatArrayOf(0.055f, 0.060f, 0.075f, 0.34f) else floatArrayOf(0.055f, 0.060f, 0.075f, 0.68f),
-            blurDp = if (isClear) 10f else 22f,
+            tintRgba = if (isClear) floatArrayOf(0.055f, 0.060f, 0.075f, 0.34f) else floatArrayOf(0.055f, 0.060f, 0.075f, 0.72f),
+            blurDp = if (isClear) 6f else 12f,
             refractStrength = (if (isClear) 1.25f else 0.95f) * refractionScale,
             highlightAlpha = if (isClear) 1.06f else 0.88f,
         )
@@ -133,8 +133,8 @@ fun resolveGlassPalette(
             danger = Color(0xFFD63B3B),
             hover = Color(0x0E111318),
             activeFill = Color(0x1C2563EB),
-            tintRgba = if (isClear) floatArrayOf(0.985f, 0.987f, 0.992f, 0.26f) else floatArrayOf(0.980f, 0.982f, 0.988f, 0.64f),
-            blurDp = if (isClear) 10f else 22f,
+            tintRgba = if (isClear) floatArrayOf(0.985f, 0.987f, 0.992f, 0.26f) else floatArrayOf(0.980f, 0.982f, 0.988f, 0.68f),
+            blurDp = if (isClear) 6f else 12f,
             refractStrength = (if (isClear) 1.20f else 0.95f) * refractionScale,
             highlightAlpha = if (isClear) 1.05f else 0.92f,
         )
@@ -157,6 +157,7 @@ fun LiquidGlassSurface(
     val shape = RoundedCornerShape(cornerRadius)
     val rootPointer = LocalWindowPointer.current
     var rootPos by remember { mutableStateOf(Offset.Zero) }
+    var surfaceSize by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
 
     if (style == UiStyle.CLASSIC) {
         Box(
@@ -170,10 +171,29 @@ fun LiquidGlassSurface(
         return
     }
 
+    // Only react to pointer glint when cursor is actually within 48px of this specific glass panel
+    // so idle mouse movement over the PDF does not invalidate every bar on screen.
+    val localPtr = rootPointer - rootPos
+    val nearThisSurface = rootPointer.x > -500f &&
+        rootPointer.y > -500f &&
+        localPtr.x >= -48f &&
+        localPtr.y >= -48f &&
+        localPtr.x <= surfaceSize.width + 48f &&
+        localPtr.y <= surfaceSize.height + 48f
+
+    val qPtrX = if (nearThisSurface) ((localPtr.x / 4f).toInt() * 4f) else -1000f
+    val qPtrY = if (nearThisSurface) ((localPtr.y / 4f).toInt() * 4f) else -1000f
+    val pointerActive = if (nearThisSurface) 1f else 0f
+
+    // Reuse Skia backdrop ImageFilter across static frames to avoid per-frame shader allocations.
+    var cachedFilter by remember { mutableStateOf<org.jetbrains.skia.ImageFilter?>(null) }
+    var cachedFilterKey by remember { mutableStateOf<String?>(null) }
+
     Box(
         modifier = modifier
             .onGloballyPositioned { coords ->
                 rootPos = coords.positionInRoot()
+                surfaceSize = coords.size
             }
             .shadow(elevation, shape, clip = false)
             .clip(shape)
@@ -181,18 +201,15 @@ fun LiquidGlassSurface(
                 val w = size.width
                 val h = size.height
                 val rPx = cornerRadius.toPx().coerceAtMost(minOf(w, h) * 0.5f)
-                val blurPx = palette.blurDp * density * 0.6f
+                val blurPx = palette.blurDp * density * 0.45f
                 val tint = palette.tintRgba
-                val tintAlpha = if (strong) (tint[3] + 0.20f).coerceAtMost(0.88f) else tint[3]
+                val tintAlpha = if (strong) (tint[3] + 0.18f).coerceAtMost(0.90f) else tint[3]
+                val filterKey = "${w.toInt()}_${h.toInt()}_${rPx.toInt()}_${blurPx.toInt()}_${isDark}_${strong}_${refractionScale}_${glassLook}_${qPtrX.toInt()}_${qPtrY.toInt()}_${pointerActive.toInt()}"
 
-                val localPtr = rootPointer - rootPos
-                val pointerActive = if (rootPointer.x > -500f && rootPointer.y > -500f) 1f else 0f
-
-                drawIntoCanvas { canvas ->
-                    val skCanvas = canvas.nativeCanvas
-                    val bounds = Rect.makeWH(w, h)
-                    val rrect = RRect.makeXYWH(0f, 0f, w, h, rPx)
-                    val backdropFilter = LiquidGlassShaders.createGlassBackdropFilter(
+                val backdropFilter = if (cachedFilter != null && cachedFilterKey == filterKey) {
+                    cachedFilter!!
+                } else {
+                    LiquidGlassShaders.createGlassBackdropFilter(
                         widthPx = w,
                         heightPx = h,
                         cornerRadiusPx = rPx,
@@ -205,10 +222,19 @@ fun LiquidGlassSurface(
                         tintA = tintAlpha,
                         highlightAlpha = palette.highlightAlpha,
                         isDark = isDark,
-                        pointerLocalX = localPtr.x,
-                        pointerLocalY = localPtr.y,
+                        pointerLocalX = qPtrX,
+                        pointerLocalY = qPtrY,
                         pointerActive = pointerActive,
-                    )
+                    ).also {
+                        cachedFilter = it
+                        cachedFilterKey = filterKey
+                    }
+                }
+
+                drawIntoCanvas { canvas ->
+                    val skCanvas = canvas.nativeCanvas
+                    val bounds = Rect.makeWH(w, h)
+                    val rrect = RRect.makeXYWH(0f, 0f, w, h, rPx)
                     skCanvas.save()
                     skCanvas.clipRRect(rrect, true)
                     skCanvas.saveLayer(SkiaCanvas.SaveLayerRec(bounds, null, backdropFilter))
@@ -307,10 +333,12 @@ fun <T> MorphingSegmentedControl(
     )
     val velocityNorm = abs(selectedIndex - animatedIndex).coerceIn(0f, 1f)
 
+    val isTransitioning = velocityNorm > 0.002f
     var timeSec by remember { mutableStateOf(0f) }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(isTransitioning) {
+        if (!isTransitioning) return@LaunchedEffect
         val start = System.nanoTime()
-        while (true) {
+        while (isTransitioning) {
             withFrameNanos { now ->
                 timeSec = ((now - start) / 1_000_000_000.0).toFloat()
             }
