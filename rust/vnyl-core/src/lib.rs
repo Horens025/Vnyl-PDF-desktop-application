@@ -6,6 +6,7 @@ pub mod ocr_engine;
 pub mod pdf_engine;
 pub mod security;
 pub mod signing;
+pub mod updater;
 
 use jni::objects::{JByteArray, JByteBuffer, JClass, JFloatArray, JIntArray, JString};
 use jni::sys::{jboolean, jfloat, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
@@ -1515,5 +1516,72 @@ pub extern "system" fn Java_app_vnyl_native_VnylNative_applyWindowFrame(
         JNI_TRUE
     } else {
         JNI_FALSE
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_vnyl_native_VnylNative_checkForUpdateJson(
+    mut env: JNIEnv,
+    _class: JClass,
+    current_version: JString,
+) -> jstring {
+    let cur = jstr_to_string(&mut env, current_version).unwrap_or_else(|_| "0.0.0".to_string());
+    match updater::check_latest_release(&cur) {
+        Ok(res) => match serde_json::to_string(&res) {
+            Ok(json) => to_jstring(&mut env, &json),
+            Err(e) => {
+                throw_runtime(&mut env, &format!("Update metadata JSON error: {e}"));
+                std::ptr::null_mut()
+            }
+        },
+        Err(e) => {
+            throw_runtime(&mut env, &e);
+            std::ptr::null_mut()
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_vnyl_native_VnylNative_downloadUpdateInstaller(
+    mut env: JNIEnv,
+    _class: JClass,
+    asset_url: JString,
+    asset_name: JString,
+    expected_size: jlong,
+    installer_kind: JString,
+) -> jstring {
+    let url_str = match jstr_to_string(&mut env, asset_url) {
+        Ok(s) => s,
+        Err(e) => {
+            throw_runtime(&mut env, &e);
+            return std::ptr::null_mut();
+        }
+    };
+    let name_str = match jstr_to_string(&mut env, asset_name) {
+        Ok(s) => s,
+        Err(e) => {
+            throw_runtime(&mut env, &e);
+            return std::ptr::null_mut();
+        }
+    };
+    let kind_str = match jstr_to_string(&mut env, installer_kind) {
+        Ok(s) => s,
+        Err(e) => {
+            throw_runtime(&mut env, &e);
+            return std::ptr::null_mut();
+        }
+    };
+
+    match updater::download_verified_installer(
+        &url_str,
+        &name_str,
+        expected_size.max(0) as u64,
+        &kind_str,
+    ) {
+        Ok(path) => to_jstring(&mut env, &path),
+        Err(e) => {
+            throw_runtime(&mut env, &e);
+            std::ptr::null_mut()
+        }
     }
 }

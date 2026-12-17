@@ -151,6 +151,21 @@ data class OcrCapabilitiesInfo(
     val languages: List<String> = emptyList(),
 )
 
+@Serializable
+data class UpdateCheckInfo(
+    @SerialName("current_version") val currentVersion: String = "0.9.3",
+    @SerialName("latest_version") val latestVersion: String = "0.9.3",
+    @SerialName("tag_name") val tagName: String = "",
+    @SerialName("update_available") val updateAvailable: Boolean = false,
+    @SerialName("release_name") val releaseName: String = "",
+    @SerialName("release_notes") val releaseNotes: String = "",
+    @SerialName("release_url") val releaseUrl: String = "",
+    @SerialName("asset_name") val assetName: String = "",
+    @SerialName("asset_url") val assetUrl: String = "",
+    @SerialName("asset_size") val assetSize: Long = 0L,
+    @SerialName("installer_kind") val installerKind: String = "",
+)
+
 object VnylNative {
     private val json = Json {
         ignoreUnknownKeys = true
@@ -201,6 +216,17 @@ object VnylNative {
 
     @JvmStatic
     external fun applyWindowFrame(isDark: Boolean, rounded: Boolean): Boolean
+
+    @JvmStatic
+    private external fun checkForUpdateJson(currentVersion: String): String
+
+    @JvmStatic
+    private external fun downloadUpdateInstaller(
+        assetUrl: String,
+        assetName: String,
+        expectedSize: Long,
+        installerKind: String,
+    ): String
 
     @JvmStatic
     private external fun initPdfium(hintDir: String): Boolean
@@ -562,6 +588,22 @@ object VnylNative {
     fun ocrPdfPage(docId: Long, pageIndex: Int, dpi: Int = 200, langTag: String = ""): OcrPageResultInfo {
         ensureLoaded()
         return json.decodeFromString(ocrPdfPageJson(docId, pageIndex, dpi, langTag))
+    }
+
+    fun checkForUpdate(currentVersion: String): UpdateCheckInfo {
+        ensureLoaded()
+        return json.decodeFromString(checkForUpdateJson(currentVersion))
+    }
+
+    fun downloadUpdate(info: UpdateCheckInfo): File {
+        ensureLoaded()
+        val path = downloadUpdateInstaller(
+            info.assetUrl,
+            info.assetName,
+            info.assetSize,
+            info.installerKind,
+        )
+        return File(path)
     }
 
     private val renderBufferTl = ThreadLocal<ByteBuffer?>()

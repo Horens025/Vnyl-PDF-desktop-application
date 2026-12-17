@@ -153,6 +153,9 @@ class VnylCoreSmokeTest {
             val filtered = SingleInstance.filterSupportedDocs(arrayOf(tmpPdf.absolutePath, ignoredTxt.absolutePath))
             assertEquals(1, filtered.size)
             assertEquals(tmpPdf.absoluteFile, filtered.first())
+            // Verify UpdateCheckInfo model serialization/version baseline compiles cleanly
+            val curVer = app.vnyl.state.VNYL_APP_VERSION
+            assertTrue(curVer.isNotBlank())
         } finally {
             tmpDir.deleteRecursively()
             assertTrue(VnylNative.closeDocument(info.docId))

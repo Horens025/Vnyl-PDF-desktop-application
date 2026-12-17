@@ -69,6 +69,10 @@ fun main(args: Array<String>) {
         )
 
         LaunchedEffect(Unit) {
+            store.updateHandoffExit = {
+                SingleInstance.shutdown()
+                exitApplication()
+            }
             withContext(Dispatchers.IO) {
                 VnylNative.ensureLoaded()
             }
@@ -213,7 +217,11 @@ fun main(args: Array<String>) {
                 }
 
                 override fun close() {
-                    store.requestCloseApp { exitApplication() }
+                    store.requestCloseApp {
+                        store.applyPendingUpdateOnExitIfNeeded()
+                        SingleInstance.shutdown()
+                        exitApplication()
+                    }
                 }
             }
         }
@@ -221,7 +229,13 @@ fun main(args: Array<String>) {
         val windowIcon = remember { buildCrispWindowIconPainter() }
 
         Window(
-            onCloseRequest = { store.requestCloseApp { exitApplication() } },
+            onCloseRequest = {
+                store.requestCloseApp {
+                    store.applyPendingUpdateOnExitIfNeeded()
+                    SingleInstance.shutdown()
+                    exitApplication()
+                }
+            },
             state = windowState,
             undecorated = true,
             icon = windowIcon,

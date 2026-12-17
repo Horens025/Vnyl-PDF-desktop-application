@@ -64,6 +64,7 @@ import app.vnyl.state.PdfColorMode
 import app.vnyl.state.ToolMode
 import app.vnyl.state.UiStyle
 import app.vnyl.state.UiTheme
+import app.vnyl.state.VNYL_APP_VERSION
 import app.vnyl.state.VnylStore
 import app.vnyl.state.ZoomMode
 import kotlin.math.roundToInt
@@ -250,6 +251,20 @@ fun AppearancePopover(store: VnylStore, palette: GlassPalette) {
                     colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent),
                 )
             }
+
+            OverlaySectionLabel("Automatic Updates (v$VNYL_APP_VERSION)", palette)
+            MorphingSegmentedControl(
+                items = listOf(true to "Auto On", false to "Manual"),
+                selected = store.autoUpdateEnabled,
+                onSelect = {
+                    store.autoUpdateEnabled = it
+                    store.persistPrefs()
+                },
+                isDark = store.isDarkUi,
+                motionPreset = store.motionPreset,
+                accent = palette.accent,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
     }
 }
@@ -914,6 +929,116 @@ fun OcrStudioModal(
                             lineHeight = 18.sp,
                             color = if (currentOcr != null) palette.text else palette.textMuted,
                         )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun UpdateModal(store: VnylStore, palette: GlassPalette) {
+    val info = store.availableUpdate
+    val readyFile = store.downloadedInstaller
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.34f))
+            .clickable { if (!store.updateDownloading) store.updateModalOpen = false },
+        contentAlignment = Alignment.Center,
+    ) {
+        LiquidGlassSurface(
+            modifier = Modifier.width(500.dp).clickable(enabled = false) {},
+            cornerRadius = 22.dp,
+            isDark = store.isDarkUi,
+            style = store.uiStyle,
+            glassLook = store.glassLook,
+            refractionScale = store.refractionStrength,
+            strong = true,
+        ) {
+            Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column {
+                        Text("Vnyl Software Updates", fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, color = palette.text)
+                        Text(
+                            "Installed version: v$VNYL_APP_VERSION • Auto-update: ${if (store.autoUpdateEnabled) "On" else "Manual"}",
+                            fontSize = 11.5.sp,
+                            color = palette.textMuted,
+                        )
+                    }
+                    SmallOverlayIconButton(
+                        onClick = { if (!store.updateDownloading) store.updateModalOpen = false },
+                        tint = palette.textMuted,
+                    ) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Close", modifier = Modifier.size(16.dp))
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 100.dp, max = 210.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(if (store.isDarkUi) Color(0x440B0D12) else Color(0x55F2F4F8))
+                        .border(0.75.dp, palette.border.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+                        .padding(12.dp),
+                ) {
+                    val statusBody = when {
+                        store.updateChecking -> "Checking GitHub Releases for newer versions of Vnyl…"
+                        store.updateDownloading -> "Downloading and verifying update installer ${info?.assetName.orEmpty()}…"
+                        store.updateError != null -> "Update error: ${store.updateError}"
+                        info == null -> "Click \"Check Now\" to query the latest release on GitHub."
+                        !info.updateAvailable -> "You are running the latest version (v$VNYL_APP_VERSION)."
+                        else -> buildString {
+                            appendLine("${info.releaseName.ifBlank { "Vnyl ${info.latestVersion}" }} (${info.tagName})")
+                            if (readyFile != null) {
+                                appendLine("Verified installer ready: ${readyFile.name}")
+                            }
+                            if (info.releaseNotes.isNotBlank()) {
+                                appendLine()
+                                append(info.releaseNotes.take(900))
+                            }
+                        }
+                    }
+                    Box(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                        Text(
+                            text = statusBody,
+                            fontSize = 12.sp,
+                            lineHeight = 17.5.sp,
+                            color = if (store.updateError != null) palette.danger else palette.text,
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Button(
+                        enabled = !store.updateChecking && !store.updateDownloading,
+                        onClick = { store.checkForUpdates(manual = true) },
+                        shape = RoundedCornerShape(999.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.hover, contentColor = palette.text),
+                    ) {
+                        Text(if (store.updateChecking) "Checking…" else "Check Now", fontSize = 12.sp)
+                    }
+                    if (info?.updateAvailable == true && readyFile != null && !store.updateDownloading) {
+                        Button(
+                            onClick = {
+                                store.updateModalOpen = false
+                                store.installStagedUpdateNow()
+                            },
+                            shape = RoundedCornerShape(999.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.accentContent),
+                        ) {
+                            Text("Install v${info.latestVersion} & Restart", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
                     }
                 }
             }

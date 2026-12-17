@@ -236,6 +236,7 @@ fun WindowScope.VnylApp(
                 store.persistPrefs()
             },
             AppCommand("shortcuts", "Help: Keyboard Shortcuts", "Ctrl+/") { store.shortcutsOpen = true },
+            AppCommand("check_updates", "Help: Check for Updates…", "") { store.checkForUpdates(manual = true) },
         )
     }
 
@@ -495,6 +496,9 @@ fun WindowScope.VnylApp(
             if (store.shortcutsOpen) {
                 ShortcutsModal(store = store, palette = palette)
             }
+            if (store.updateModalOpen) {
+                UpdateModal(store = store, palette = palette)
+            }
 
             if (isFloating) {
                 val frameBorderColor = if (isDark) Color(0x34FFFFFF) else Color(0x28000000)
@@ -617,6 +621,7 @@ private fun WindowScope.IntegratedTitleAndTabBar(
                     MenuDropdownButton("Help", store, palette) {
                         DropdownMenuItem(text = { Text("Command Palette (Ctrl+Shift+K)") }, onClick = { store.openMenuId = null; store.commandPaletteOpen = true })
                         DropdownMenuItem(text = { Text("Keyboard Shortcuts (Ctrl+/)") }, onClick = { store.openMenuId = null; store.shortcutsOpen = true })
+                        DropdownMenuItem(text = { Text("Check for Updates…") }, onClick = { store.openMenuId = null; store.checkForUpdates(manual = true) })
                         DropdownMenuItem(text = { Text("Document Properties…") }, enabled = store.activeTab != null, onClick = { store.openMenuId = null; store.openDocumentProperties() })
                     }
                 }
@@ -677,6 +682,29 @@ private fun WindowScope.IntegratedTitleAndTabBar(
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    val upd = store.availableUpdate
+                    if (upd != null && upd.updateAvailable) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(palette.accent.copy(alpha = 0.18f))
+                                .border(0.75.dp, palette.accent.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
+                                .clickable { store.updateModalOpen = true }
+                                .padding(horizontal = 9.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                text = when {
+                                    store.updateDownloading -> "Updating…"
+                                    store.downloadedInstaller != null -> "Update v${upd.latestVersion}"
+                                    else -> "v${upd.latestVersion} Available"
+                                },
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.accent,
+                            )
+                        }
+                        Spacer(Modifier.width(4.dp))
+                    }
                     SmallOverlayIconButton(onClick = actions::minimize, tint = palette.textMuted) {
                         Icon(Icons.Rounded.Minimize, contentDescription = "Minimize", modifier = Modifier.size(15.dp))
                     }

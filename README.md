@@ -1,8 +1,11 @@
-# Vnyl 0.9.2
+# Vnyl 0.9.3
 
 A fast, minimal Windows PDF & Word (`.docx`) desktop studio built on a **Rust native core** (`pdfium-render` + OOXML + Windows Media OCR + CMS/PKCS#7) and **Kotlin / Compose Multiplatform Desktop (Skiko)** single-canvas Liquid Glass UI.
 
-## Highlights in 0.9.2
+## Highlights in 0.9.3
+
+- **Automatic Background Updates**: Built-in GitHub Releases auto-updater (`updater.rs` + `UpdateModal`) checks for new releases, downloads & verifies signed `.msi` installers in the background (`%LOCALAPPDATA%\Vnyl\updates`), supports one-click **Install & Restart**, and installs cleanly on app exit via a fixed per-user MSI `upgradeUuid`.
+- **Faster Launch, Smooth PDF Rendering & Lookahead Prefetch (`0.9.2`+)**:
 
 - **Faster Launch, Smooth PDF Rendering & Lookahead Prefetch**:
   - **2-Tier Priority PDFium Queue**: Visible page renders jump ahead of sidebar thumbnails, links, forms, and text-span queries, while rapid scroll bursts coalesce stale offscreen renders.

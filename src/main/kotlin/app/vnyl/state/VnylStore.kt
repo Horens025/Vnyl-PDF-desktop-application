@@ -23,6 +23,7 @@ import app.vnyl.native.PageLinkInfo
 import app.vnyl.native.PageSizeInfo
 import app.vnyl.native.SearchHitInfo
 import app.vnyl.native.TextSpanInfo
+import app.vnyl.native.UpdateCheckInfo
 import app.vnyl.native.VnylNative
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -153,9 +154,12 @@ data class PersistedPrefs(
     val pdfColorMode: PdfColorMode = PdfColorMode.LIGHT,
     val motionPreset: MotionPreset = MotionPreset.BOUNCY,
     val refractionStrength: Float = 1.0f,
+    val autoUpdateEnabled: Boolean = true,
     val recentFiles: List<String> = emptyList(),
     val signingIdentities: List<SigningIdentityMeta> = emptyList(),
 )
+
+const val VNYL_APP_VERSION = "0.9.3"
 
 class VnylStore {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -219,6 +223,19 @@ class VnylStore {
     var ocrLastResult by mutableStateOf<OcrPageResultInfo?>(null)
     var ocrSelectedLang by mutableStateOf("")
     val ocrTextCache = mutableStateMapOf<Pair<Long, Int>, OcrPageResultInfo>()
+
+    // Automatic GitHub Releases update state
+    var autoUpdateEnabled by mutableStateOf(true)
+    var updateModalOpen by mutableStateOf(false)
+    var updateChecking by mutableStateOf(false)
+    var updateDownloading by mutableStateOf(false)
+    var availableUpdate by mutableStateOf<UpdateCheckInfo?>(null)
+    var downloadedInstaller by mutableStateOf<File?>(null)
+    var downloadedInstallerKind by mutableStateOf("")
+    var updateError by mutableStateOf<String?>(null)
+    var updateHandoffExit by mutableStateOf<(() -> Unit)?>(null)
+    @Volatile
+    private var updateScriptLaunched = false
     var openMenuId by mutableStateOf<String?>(null)
     var contextMenu by mutableStateOf<ContextMenuState?>(null)
 
@@ -269,6 +286,15 @@ class VnylStore {
                 }
             }
         }
+        scope.launch {
+            kotlinx.coroutines.delay(2200)
+            while (true) {
+                if (autoUpdateEnabled) {
+                    runUpdateCheckAndDownload(manual = false)
+                }
+                kotlinx.coroutines.delay(6 * 60 * 60 * 1000L)
+            }
+        }
     }
 
     val isDarkUi: Boolean
@@ -292,6 +318,7 @@ class VnylStore {
             pdfColorMode = pdfColorMode,
             motionPreset = motionPreset,
             refractionStrength = refractionStrength,
+            autoUpdateEnabled = autoUpdateEnabled,
             recentFiles = recentFiles.toList(),
             signingIdentities = signingIdentities.toList(),
         )
@@ -315,6 +342,7 @@ class VnylStore {
             pdfColorMode = p.pdfColorMode
             motionPreset = p.motionPreset
             refractionStrength = p.refractionStrength
+            autoUpdateEnabled = p.autoUpdateEnabled
             recentFiles.clear()
             recentFiles.addAll(p.recentFiles.filter { File(it).isFile }.take(10))
             signingIdentities.clear()
@@ -609,6 +637,122 @@ class VnylStore {
             pendingDirtyConfirm = DirtyConfirmAction.ExitApp(onExit)
         } else {
             onExit()
+        }
+    }
+
+    fun checkForUpdates(manual: Boolean = true) {
+        if (manual) updateModalOpen = true
+        scope.launch {
+            runUpdateCheckAndDownload(manual = manual)
+        }
+    }
+
+    private suspend fun runUpdateCheckAndDownload(manual: Boolean) {
+        if (updateChecking || updateDownloading) return
+        withContext(Dispatchers.Main) {
+            updateChecking = true
+            updateError = null
+            if (manual) notifyStatus("Checking for Vnyl updates…")
+        }
+        try {
+            val info = VnylNative.checkForUpdate(VNYL_APP_VERSION)
+            withContext(Dispatchers.Main) {
+                updateChecking = false
+                availableUpdate = info
+            }
+            if (!info.updateAvailable) {
+                if (manual) {
+                    withContext(Dispatchers.Main) {
+                        notifyStatus("Vnyl $VNYL_APP_VERSION is up to date")
+                    }
+                }
+                return
+            }
+            if (autoUpdateEnabled || manual) {
+                withContext(Dispatchers.Main) {
+                    updateDownloading = true
+                    notifyStatus("Downloading Vnyl ${info.latestVersion} update…")
+                }
+                val file = VnylNative.downloadUpdate(info)
+                withContext(Dispatchers.Main) {
+                    downloadedInstaller = file
+                    downloadedInstallerKind = info.installerKind
+                    updateDownloading = false
+                    notifyStatus("Vnyl ${info.latestVersion} downloaded — ready to install")
+                }
+            } else if (manual) {
+                withContext(Dispatchers.Main) {
+                    notifyStatus("Vnyl ${info.latestVersion} is available")
+                }
+            }
+        } catch (t: Throwable) {
+            withContext(Dispatchers.Main) {
+                updateChecking = false
+                updateDownloading = false
+                updateError = t.message ?: "Update check failed"
+                if (manual) {
+                    notifyStatus("Update check failed: ${t.message}", isError = true)
+                }
+            }
+        }
+    }
+
+    fun installStagedUpdateNow() {
+        val installer = downloadedInstaller ?: return
+        val kind = downloadedInstallerKind
+        val proceed = {
+            if (launchUpdateInstallerHelper(installer, kind, relaunch = true)) {
+                updateHandoffExit?.invoke()
+            }
+        }
+        if (tabs.any { it.dirty }) {
+            pendingDirtyConfirm = DirtyConfirmAction.ExitApp(proceed)
+        } else {
+            proceed()
+        }
+    }
+
+    fun applyPendingUpdateOnExitIfNeeded() {
+        val installer = downloadedInstaller ?: return
+        if (!autoUpdateEnabled || !installer.isFile) return
+        launchUpdateInstallerHelper(installer, downloadedInstallerKind, relaunch = false)
+    }
+
+    private fun launchUpdateInstallerHelper(installer: File, kind: String, relaunch: Boolean): Boolean {
+        if (updateScriptLaunched || !installer.isFile) return false
+        updateScriptLaunched = true
+        return try {
+            app.vnyl.SingleInstance.shutdown()
+            val exePath = ProcessHandle.current().info().command().orElse("")
+                .takeIf { it.endsWith("Vnyl.exe", ignoreCase = true) && File(it).isFile }
+            val dir = installer.parentFile ?: installer.absoluteFile.parentFile
+            val script = File(dir, "vnyl-apply-update.cmd")
+            val installLine = if (kind.equals("msi", ignoreCase = true)) {
+                "msiexec.exe /i \"${installer.absolutePath}\" /passive /norestart"
+            } else {
+                "\"${installer.absolutePath}\""
+            }
+            val relaunchLine = if (relaunch && exePath != null) {
+                "if exist \"$exePath\" start \"\" \"$exePath\"\r\n"
+            } else {
+                ""
+            }
+            script.writeText(
+                "@echo off\r\n" +
+                    "timeout /t 2 /nobreak >nul\r\n" +
+                    "$installLine\r\n" +
+                    relaunchLine +
+                    "del \"%~f0\" >nul 2>&1\r\n",
+                Charsets.US_ASCII,
+            )
+            ProcessBuilder("cmd.exe", "/c", "start", "/min", "", "\"${script.absolutePath}\"")
+                .directory(dir)
+                .start()
+            true
+        } catch (t: Throwable) {
+            updateScriptLaunched = false
+            notifyStatus("Could not launch updater: ${t.message}", isError = true)
+            false
         }
     }
 

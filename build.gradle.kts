@@ -8,7 +8,7 @@ plugins {
 }
 
 group = "app.vnyl"
-version = "0.9.2"
+version = "0.9.3"
 
 kotlin {
     jvmToolchain(21)
@@ -77,7 +77,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Msi, TargetFormat.Exe)
             packageName = "Vnyl"
-            packageVersion = "0.9.2"
+            packageVersion = "0.9.3"
             description = "Vnyl PDF & Word Studio with Single-Canvas Skiko Liquid Glass"
             appResourcesRootDir.set(project.layout.projectDirectory.dir("native/resources"))
             windows {
@@ -85,6 +85,8 @@ compose.desktop {
                 menu = true
                 shortcut = true
                 menuGroup = "Vnyl"
+                perUserInstall = true
+                upgradeUuid = "8B7D4C3E-9A2B-4F10-B6A8-49E3B2E90900"
             }
         }
     }
