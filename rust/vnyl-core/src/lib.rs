@@ -1412,3 +1412,108 @@ pub extern "system" fn Java_app_vnyl_native_VnylNative_ocrExportPdfToDocx(
         }
     }
 }
+
+#[cfg(target_os = "windows")]
+fn apply_windows_dwm_frame(is_dark: bool, rounded: bool) -> bool {
+    use std::ffi::c_void;
+    use windows::Win32::Foundation::{BOOL, COLORREF, HWND, LPARAM, RECT};
+    use windows::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND,
+    };
+    use windows::Win32::System::Threading::GetCurrentProcessId;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible,
+    };
+
+    struct SearchCtx {
+        pid: u32,
+        targets: Vec<HWND>,
+    }
+
+    unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let ctx = &mut *(lparam.0 as *mut SearchCtx);
+        let mut win_pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut win_pid));
+        if win_pid == ctx.pid && IsWindowVisible(hwnd).as_bool() {
+            let mut rc = RECT::default();
+            if GetWindowRect(hwnd, &mut rc).is_ok()
+                && (rc.right - rc.left) >= 240
+                && (rc.bottom - rc.top) >= 180
+            {
+                ctx.targets.push(hwnd);
+            }
+        }
+        BOOL(1)
+    }
+
+    let mut ctx = unsafe {
+        SearchCtx {
+            pid: GetCurrentProcessId(),
+            targets: Vec::new(),
+        }
+    };
+    unsafe {
+        let _ = EnumWindows(Some(enum_cb), LPARAM(&mut ctx as *mut SearchCtx as isize));
+    }
+
+    if ctx.targets.is_empty() {
+        return false;
+    }
+
+    let dark_val = BOOL::from(is_dark);
+    let corner_pref: i32 = if rounded {
+        DWMWCP_ROUND.0
+    } else {
+        DWMWCP_DONOTROUND.0
+    };
+    // COLORREF is 0x00BBGGRR: crisp subtle border frame instead of harsh unfinished cutoff
+    let border_color = COLORREF(if is_dark { 0x0046423E } else { 0x00C6C1BC });
+
+    let mut applied = false;
+    for hwnd in ctx.targets {
+        unsafe {
+            let r1 = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                &dark_val as *const BOOL as *const c_void,
+                std::mem::size_of::<BOOL>() as u32,
+            );
+            let r2 = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                &corner_pref as *const i32 as *const c_void,
+                std::mem::size_of::<i32>() as u32,
+            );
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_BORDER_COLOR,
+                &border_color as *const COLORREF as *const c_void,
+                std::mem::size_of::<COLORREF>() as u32,
+            );
+            if r1.is_ok() || r2.is_ok() {
+                applied = true;
+            }
+        }
+    }
+    applied
+}
+
+#[cfg(not(target_os = "windows"))]
+fn apply_windows_dwm_frame(_is_dark: bool, _rounded: bool) -> bool {
+    false
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_vnyl_native_VnylNative_applyWindowFrame(
+    _env: JNIEnv,
+    _class: JClass,
+    is_dark: jboolean,
+    rounded: jboolean,
+) -> jboolean {
+    if apply_windows_dwm_frame(is_dark != JNI_FALSE, rounded != JNI_FALSE) {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}

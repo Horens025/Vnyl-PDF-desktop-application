@@ -200,6 +200,9 @@ object VnylNative {
     }
 
     @JvmStatic
+    external fun applyWindowFrame(isDark: Boolean, rounded: Boolean): Boolean
+
+    @JvmStatic
     private external fun initPdfium(hintDir: String): Boolean
 
     @JvmStatic
@@ -561,6 +564,22 @@ object VnylNative {
         return json.decodeFromString(ocrPdfPageJson(docId, pageIndex, dpi, langTag))
     }
 
+    private val renderBufferTl = ThreadLocal<ByteBuffer?>()
+
+    private fun borrowRenderBuffer(byteCount: Int): ByteBuffer {
+        val existing = renderBufferTl.get()
+        if (existing != null && existing.capacity() >= byteCount) {
+            existing.clear()
+            existing.limit(byteCount)
+            return existing
+        }
+        val cap = maxOf(byteCount, 4 * 1024 * 1024)
+        return ByteBuffer.allocateDirect(cap).also {
+            it.limit(byteCount)
+            renderBufferTl.set(it)
+        }
+    }
+
     fun renderPageToSkiaImage(
         docId: Long,
         pageIndex: Int,
@@ -569,7 +588,7 @@ object VnylNative {
     ): Image {
         ensureLoaded()
         val byteCount = widthPx * heightPx * 4
-        val direct = ByteBuffer.allocateDirect(byteCount)
+        val direct = borrowRenderBuffer(byteCount)
         val ok = renderPageIntoBuffer(docId, pageIndex, widthPx, heightPx, direct)
         check(ok) { "PDFium render failed for doc=$docId page=$pageIndex" }
 

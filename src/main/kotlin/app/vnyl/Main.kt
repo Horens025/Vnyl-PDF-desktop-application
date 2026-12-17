@@ -46,6 +46,8 @@ import app.vnyl.state.VnylStore
 import app.vnyl.state.ZoomMode
 import app.vnyl.ui.VnylApp
 import app.vnyl.ui.WindowActions
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.awt.Cursor
 import java.awt.FileDialog
 import java.awt.Frame
@@ -58,7 +60,6 @@ fun main(args: Array<String>) {
     if (!SingleInstance.tryAcquireOrForward(args)) {
         return
     }
-    VnylNative.ensureLoaded()
 
     application {
         val store = remember { VnylStore() }
@@ -68,6 +69,9 @@ fun main(args: Array<String>) {
         )
 
         LaunchedEffect(Unit) {
+            withContext(Dispatchers.IO) {
+                VnylNative.ensureLoaded()
+            }
             val launchDocs = SingleInstance.filterSupportedDocs(args)
             if (launchDocs.isNotEmpty()) {
                 launchDocs.forEach { store.openFile(it) }
@@ -314,6 +318,18 @@ fun main(args: Array<String>) {
         ) {
             windowRef = window
 
+            LaunchedEffect(window, store.isDarkUi, windowState.placement) {
+                withContext(Dispatchers.IO) {
+                    VnylNative.ensureLoaded()
+                    runCatching {
+                        VnylNative.applyWindowFrame(
+                            isDark = store.isDarkUi,
+                            rounded = windowState.placement != WindowPlacement.Maximized,
+                        )
+                    }
+                }
+            }
+
             LaunchedEffect(window) {
                 SingleInstance.setListener { files ->
                     if (windowState.isMinimized) {
@@ -354,7 +370,11 @@ fun main(args: Array<String>) {
                     .fillMaxSize()
                     .dragAndDropTarget(shouldStartDragAndDrop = { true }, target = dropTarget),
             ) {
-                VnylApp(store = store, actions = actions)
+                VnylApp(
+                    store = store,
+                    actions = actions,
+                    isFloating = windowState.placement != WindowPlacement.Maximized,
+                )
                 if (windowState.placement == WindowPlacement.Floating) {
                     WindowResizeGrips(windowRef)
                 }

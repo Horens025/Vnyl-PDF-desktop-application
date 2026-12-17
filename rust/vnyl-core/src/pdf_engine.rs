@@ -4,7 +4,7 @@
 //! all open `PdfDocument<'static>` handles. Callers communicate over typed MPSC
 //! channels, guaranteeing PDFium thread affinity with zero `unsafe` code.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -347,8 +347,82 @@ fn init_worker(hint_dir: Option<&str>) -> Result<&'static mpsc::Sender<PdfComman
                 let pdfium: &'static Pdfium = Box::leak(Box::new(pdfium));
                 let mut docs: HashMap<u64, (String, PdfDocument<'static>)> = HashMap::new();
                 let mut history: HashMap<u64, (Vec<Vec<u8>>, Vec<Vec<u8>>)> = HashMap::new();
+                let mut high_q: VecDeque<PdfCommand> = VecDeque::new();
+                let mut low_q: VecDeque<PdfCommand> = VecDeque::new();
 
-                while let Ok(cmd) = cmd_rx.recv() {
+                let enqueue_cmd = |cmd: PdfCommand,
+                                   hq: &mut VecDeque<PdfCommand>,
+                                   lq: &mut VecDeque<PdfCommand>| {
+                    let is_low = matches!(&cmd, PdfCommand::RenderPage { width_px, .. } if *width_px < 360)
+                        || matches!(
+                            &cmd,
+                            PdfCommand::GetOutline { .. }
+                                | PdfCommand::GetMetadata { .. }
+                                | PdfCommand::GetPageText { .. }
+                                | PdfCommand::GetPageTextSpans { .. }
+                                | PdfCommand::GetPageLinks { .. }
+                                | PdfCommand::GetAnnotations { .. }
+                                | PdfCommand::GetFormFields { .. }
+                        );
+                    if is_low {
+                        // Drop oldest queued thumbnail when rapid-scrolling thumbnail sidebar
+                        if matches!(&cmd, PdfCommand::RenderPage { .. }) {
+                            let thumb_count = lq
+                                .iter()
+                                .filter(|c| matches!(c, PdfCommand::RenderPage { .. }))
+                                .count();
+                            if thumb_count >= 12 {
+                                if let Some(pos) = lq
+                                    .iter()
+                                    .position(|c| matches!(c, PdfCommand::RenderPage { .. }))
+                                {
+                                    if let Some(PdfCommand::RenderPage { reply, .. }) =
+                                        lq.remove(pos)
+                                    {
+                                        let _ = reply.send(Err("Skipped stale thumbnail".into()));
+                                    }
+                                }
+                            }
+                        }
+                        lq.push_back(cmd);
+                    } else {
+                        // Coalesce rapid-scroll main-page renders to at most 4 newest in flight
+                        if matches!(&cmd, PdfCommand::RenderPage { .. }) {
+                            let render_count = hq
+                                .iter()
+                                .filter(|c| matches!(c, PdfCommand::RenderPage { .. }))
+                                .count();
+                            if render_count >= 4 {
+                                if let Some(pos) = hq
+                                    .iter()
+                                    .position(|c| matches!(c, PdfCommand::RenderPage { .. }))
+                                {
+                                    if let Some(PdfCommand::RenderPage { reply, .. }) =
+                                        hq.remove(pos)
+                                    {
+                                        let _ = reply.send(Err("Skipped stale render".into()));
+                                    }
+                                }
+                            }
+                        }
+                        hq.push_back(cmd);
+                    }
+                };
+
+                loop {
+                    if high_q.is_empty() && low_q.is_empty() {
+                        match cmd_rx.recv() {
+                            Ok(c) => enqueue_cmd(c, &mut high_q, &mut low_q),
+                            Err(_) => break,
+                        }
+                    }
+                    while let Ok(c) = cmd_rx.try_recv() {
+                        enqueue_cmd(c, &mut high_q, &mut low_q);
+                    }
+                    let cmd = match high_q.pop_front().or_else(|| low_q.pop_front()) {
+                        Some(c) => c,
+                        None => break,
+                    };
                     match cmd {
                         PdfCommand::OpenBytes {
                             bytes,

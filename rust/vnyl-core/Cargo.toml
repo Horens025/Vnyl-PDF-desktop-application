@@ -1,6 +1,6 @@
 [package]
 name = "vnyl-core"
-version = "0.9.1"
+version = "0.9.2"
 edition = "2021"
 license = "MIT"
 description = "Vnyl PDFium + security native core for Kotlin/Skiko desktop UI"
@@ -50,4 +50,8 @@ windows = { version = "0.58", features = [
   "Foundation_Collections",
   "Security_Cryptography",
   "Win32_System_WinRT",
+  "Win32_Foundation",
+  "Win32_Graphics_Dwm",
+  "Win32_UI_WindowsAndMessaging",
+  "Win32_System_Threading",
 ] }

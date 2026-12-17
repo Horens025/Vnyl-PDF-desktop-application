@@ -8,7 +8,7 @@ plugins {
 }
 
 group = "app.vnyl"
-version = "0.9.0"
+version = "0.9.2"
 
 kotlin {
     jvmToolchain(21)
@@ -77,7 +77,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Msi, TargetFormat.Exe)
             packageName = "Vnyl"
-            packageVersion = "0.9.1"
+            packageVersion = "0.9.2"
             description = "Vnyl PDF & Word Studio with Single-Canvas Skiko Liquid Glass"
             appResourcesRootDir.set(project.layout.projectDirectory.dir("native/resources"))
             windows {

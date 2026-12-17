@@ -258,6 +258,7 @@ class VnylStore {
     init {
         loadPrefs()
         scope.launch {
+            kotlinx.coroutines.delay(400)
             val info = runCatching { VnylNative.detectOfficeConverter() }.getOrDefault(OfficeConverterInfo())
             val ocr = runCatching { VnylNative.getOcrCapabilities() }.getOrDefault(OcrCapabilitiesInfo())
             withContext(Dispatchers.Main) {
@@ -660,7 +661,7 @@ class VnylStore {
                 val img = VnylNative.renderPageToSkiaImage(docId, pageIndex, widthPx, heightPx)
                 withContext(Dispatchers.Main) {
                     val evicted = mutableListOf<Image>()
-                    while (pageImages.size >= 10) {
+                    while (pageImages.size >= 14) {
                         val curDoc = activeTab?.docId
                         val curPage = activeTab?.currentPage ?: 0
                         val stale = pageImages.keys.maxByOrNull { k ->

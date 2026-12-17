@@ -123,6 +123,7 @@ import app.vnyl.glass.resolveGlassPalette
 import app.vnyl.native.DocxDocumentInfo
 import app.vnyl.native.OutlineItemInfo
 import app.vnyl.state.DocumentKind
+import app.vnyl.state.PdfColorMode
 import app.vnyl.state.PdfTabState
 import app.vnyl.state.SidebarTab
 import app.vnyl.state.ToolMode
@@ -161,6 +162,7 @@ interface WindowActions {
 fun WindowScope.VnylApp(
     store: VnylStore,
     actions: WindowActions,
+    isFloating: Boolean = true,
 ) {
     val isDark = store.isDarkUi
     val palette = resolveGlassPalette(
@@ -216,6 +218,18 @@ fun WindowScope.VnylApp(
             AppCommand("sidebar", "View: Toggle Sidebar", "Ctrl+B", requiresDoc = true) { store.sidebarOpen = !store.sidebarOpen },
             AppCommand("reading", "View: Toggle Reading Mode", "F11", requiresDoc = true) { store.readingMode = !store.readingMode },
             AppCommand("autoscroll", "View: Toggle Auto-Scroll (Teleprompter)", "", requiresDoc = true) { store.autoScrollActive = !store.autoScrollActive },
+            AppCommand("pdf_normal", "View: PDF Color — Normal (Original)", "") {
+                store.pdfColorMode = PdfColorMode.LIGHT
+                store.persistPrefs()
+            },
+            AppCommand("pdf_night", "View: PDF Color — Night", "") {
+                store.pdfColorMode = PdfColorMode.DARK
+                store.persistPrefs()
+            },
+            AppCommand("pdf_sepia", "View: PDF Color — Sepia", "") {
+                store.pdfColorMode = PdfColorMode.SEPIA
+                store.persistPrefs()
+            },
             AppCommand("props", "Help: Document Properties…", "", requiresDoc = true) { store.openDocumentProperties() },
             AppCommand("theme", "Appearance: Toggle Light / Dark Theme", "") {
                 store.uiTheme = if (store.isDarkUi) UiTheme.LIGHT else UiTheme.DARK
@@ -263,9 +277,11 @@ fun WindowScope.VnylApp(
             LocalTextStyle provides TextStyle(fontFamily = FontFamily.SansSerif),
         ) {
         var rootHeightPx by remember { mutableStateOf(900f) }
+        val windowShape = RoundedCornerShape(if (isFloating) 8.dp else 0.dp)
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
+                .clip(windowShape)
                 .onSizeChanged { rootHeightPx = it.height.toFloat() }
                 .onPointerEvent(PointerEventType.Move) { ev ->
                     val pos = ev.changes.firstOrNull()?.position ?: return@onPointerEvent
@@ -479,6 +495,23 @@ fun WindowScope.VnylApp(
             if (store.shortcutsOpen) {
                 ShortcutsModal(store = store, palette = palette)
             }
+
+            if (isFloating) {
+                val frameBorderColor = if (isDark) Color(0x34FFFFFF) else Color(0x28000000)
+                val topRimColor = if (isDark) Color(0x48FFFFFF) else Color(0x66FFFFFF)
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .border(1.dp, frameBorderColor, windowShape),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(1.dp)
+                            .background(topRimColor),
+                    )
+                }
+            }
         }
     }
     }
@@ -556,6 +589,19 @@ private fun WindowScope.IntegratedTitleAndTabBar(
                             text = { Text(if (store.autoScrollActive) "Stop Auto-Scroll" else "Start Auto-Scroll") },
                             enabled = store.activeTab?.kind == DocumentKind.PDF,
                             onClick = { store.openMenuId = null; store.autoScrollActive = !store.autoScrollActive },
+                        )
+                        HorizontalDivider()
+                        DropdownMenuItem(
+                            text = { Text(if (store.pdfColorMode == PdfColorMode.LIGHT) "✓ PDF Color: Normal" else "PDF Color: Normal") },
+                            onClick = { store.openMenuId = null; store.pdfColorMode = PdfColorMode.LIGHT; store.persistPrefs() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (store.pdfColorMode == PdfColorMode.DARK) "✓ PDF Color: Night" else "PDF Color: Night") },
+                            onClick = { store.openMenuId = null; store.pdfColorMode = PdfColorMode.DARK; store.persistPrefs() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (store.pdfColorMode == PdfColorMode.SEPIA) "✓ PDF Color: Sepia" else "PDF Color: Sepia") },
+                            onClick = { store.openMenuId = null; store.pdfColorMode = PdfColorMode.SEPIA; store.persistPrefs() },
                         )
                     }
                     MenuDropdownButton("Organize", store, palette) {

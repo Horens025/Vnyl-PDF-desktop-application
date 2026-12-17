@@ -204,7 +204,7 @@ fun AppearancePopover(store: VnylStore, palette: GlassPalette) {
             OverlaySectionLabel("PDF Reading Filter (GPU)", palette)
             MorphingSegmentedControl(
                 items = listOf(
-                    PdfColorMode.LIGHT to "Paper",
+                    PdfColorMode.LIGHT to "Normal",
                     PdfColorMode.DARK to "Night",
                     PdfColorMode.SEPIA to "Sepia",
                 ),

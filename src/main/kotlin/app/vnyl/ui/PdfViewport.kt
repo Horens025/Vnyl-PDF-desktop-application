@@ -212,6 +212,19 @@ fun PdfViewport(
             ZoomMode.CUSTOM -> tab.zoom
         }
 
+        if (isPrimary) {
+            LaunchedEffect(tab.docId, tab.currentPage, (effectiveZoom * 12f).roundToInt()) {
+                kotlinx.coroutines.delay(110)
+                val cur = tab.currentPage
+                val adj = listOf(cur + 1, cur + 2, cur - 1).filter { it in tab.pages.indices }
+                for (p in adj) {
+                    val pSize = tab.pages[p]
+                    val (aw, ah) = quantizeRenderPixels(pSize, effectiveZoom, density)
+                    store.requestPageRender(tab.docId, p, aw, ah)
+                }
+            }
+        }
+
         val widestRowDp = remember(tab.pages, effectiveZoom, useSpread, leftInsetDp) {
             val maxPageW = (tab.pages.maxOfOrNull { it.widthPts } ?: 612f) * effectiveZoom * spreadFactor
             maxPageW + leftInsetDp + 64f
@@ -368,6 +381,19 @@ fun PdfViewport(
     }
 }
 
+private fun quantizeRenderPixels(
+    pageSize: PageSizeInfo,
+    effectiveZoom: Float,
+    density: androidx.compose.ui.unit.Density,
+): Pair<Int, Int> {
+    val pageDpW = (pageSize.widthPts * effectiveZoom).coerceAtLeast(120f)
+    val pageDpH = (pageSize.heightPts * effectiveZoom).coerceAtLeast(160f)
+    val rawW = with(density) { pageDpW.dp.toPx().roundToInt().coerceIn(64, 1600) }
+    val bucketW = (((rawW + 47) / 96) * 96).coerceIn(192, 1600)
+    val bucketH = (bucketW.toFloat() * (pageDpH / pageDpW)).roundToInt().coerceIn(64, 2160)
+    return bucketW to bucketH
+}
+
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun PdfPageBox(
@@ -387,8 +413,7 @@ private fun PdfPageBox(
     val pageDpW = (pageSize.widthPts * effectiveZoom).coerceAtLeast(120f)
     val pageDpH = (pageSize.heightPts * effectiveZoom).coerceAtLeast(160f)
 
-    val pxW = with(density) { pageDpW.dp.toPx().roundToInt().coerceIn(64, 1800) }
-    val pxH = with(density) { pageDpH.dp.toPx().roundToInt().coerceIn(64, 2400) }
+    val (pxW, pxH) = quantizeRenderPixels(pageSize, effectiveZoom, density)
     val rev = store.pageRevisions[tab.docId to pageIndex] ?: 0
 
     val key = PageRenderKey(tab.docId, pageIndex, pxW, rev)
@@ -397,9 +422,14 @@ private fun PdfPageBox(
             .filter { it.key.docId == tab.docId && it.key.pageIndex == pageIndex }
             .maxByOrNull { it.key.revision }
             ?.value
+    val hasAnyCached = skiaImage != null
 
     LaunchedEffect(key) {
+        if (hasAnyCached) {
+            kotlinx.coroutines.delay(70)
+        }
         store.requestPageRender(tab.docId, pageIndex, pxW, pxH)
+        kotlinx.coroutines.delay(80)
         store.ensureTextSpans(tab.docId, pageIndex)
         store.ensurePageLinks(tab.docId, pageIndex)
         store.ensureFormFields(tab.docId, pageIndex)
